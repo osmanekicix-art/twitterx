@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X Automation</title>
+<style>
+  :root {
+    --bg:       #000000;
+    --surface:  #111111;
+    --border:   #2f3336;
+    --blue:     #1d9bf0;
+    --blue-dim: #1a8cd8;
+    --text:     #e7e9ea;
+    --muted:    #71767b;
+    --green:    #00ba7c;
+    --red:      #f4212e;
+    --orange:   #ff7a00;
+    --radius:   12px;
+    --gap:      12px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    width: 320px;
+    min-height: 480px;
+    max-height: 600px;
+    overflow-y: auto;
+    padding: var(--gap);
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: var(--gap);
+    border-bottom: 1px solid var(--border);
+    margin-bottom: var(--gap);
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .logo {
+    width: 22px;
+    height: 22px;
+    fill: var(--text);
+  }
+  .title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: background 0.3s ease;
+  }
+  .status-dot.running { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .status-dot.break   { background: var(--orange); box-shadow: 0 0 6px var(--orange); }
+
+  /* Toggle */
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin-bottom: var(--gap);
+  }
+  .toggle-label { font-size: 14px; font-weight: 600; }
+  .toggle-sub   { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  .toggle {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    cursor: pointer;
+  }
+  .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .toggle-track {
+    position: absolute;
+    inset: 0;
+    background: var(--border);
+    border-radius: 24px;
+    transition: background 0.25s ease;
+  }
+  .toggle input:checked + .toggle-track { background: var(--blue); }
+  .toggle-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform 0.25s ease;
+    pointer-events: none;
+  }
+  .toggle input:checked ~ .toggle-thumb { transform: translateX(20px); }
+
+  /* Stats grid */
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+    margin-bottom: var(--gap);
+  }
+  .stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px;
+    text-align: center;
+  }
+  .stat-val {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--blue);
+    line-height: 1;
+  }
+  .stat-lbl {
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  /* Section card */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin-bottom: var(--gap);
+  }
+  .card-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    margin-bottom: 10px;
+  }
+
+  /* Row in settings */
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .row:last-child { margin-bottom: 0; }
+  .row-label { font-size: 13px; color: var(--text); }
+
+  /* Mini toggles */
+  .mini-toggle {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    cursor: pointer;
+  }
+  .mini-toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .mini-toggle .toggle-track {
+    position: absolute;
+    inset: 0;
+    background: var(--border);
+    border-radius: 20px;
+    transition: background 0.25s ease;
+  }
+  .mini-toggle input:checked + .toggle-track { background: var(--blue); }
+  .mini-toggle .toggle-thumb {
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 16px; height: 16px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform 0.25s ease;
+    pointer-events: none;
+  }
+  .mini-toggle input:checked ~ .toggle-thumb { transform: translateX(16px); }
+
+  /* Slider */
+  .slider-row { margin-bottom: 10px; }
+  .slider-row:last-child { margin-bottom: 0; }
+  .slider-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 5px;
+  }
+  .slider-name { font-size: 13px; }
+  .slider-val  {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--blue);
+    min-width: 28px;
+    text-align: right;
+  }
+  input[type=range] {
+    -webkit-appearance: none;
+    width: 100%;
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    outline: none;
+    cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    background: var(--blue);
+    border-radius: 50%;
+  }
+
+  /* Text input */
+  input[type=text] {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    font-size: 12px;
+    padding: 7px 10px;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+  input[type=text]:focus { border-color: var(--blue); }
+  input[type=text]::placeholder { color: var(--muted); }
+  .input-row { margin-bottom: 10px; }
+  .input-row:last-child { margin-bottom: 0; }
+  .input-label {
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 5px;
+    display: block;
+  }
+
+  /* Log */
+  .log-list {
+    max-height: 160px;
+    overflow-y: auto;
+  }
+  .log-entry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .log-entry:last-child { border-bottom: none; }
+  .log-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 5px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+  .log-badge.like { background: rgba(249,24,128,0.15); color: #f91880; }
+  .log-badge.retweet { background: rgba(0,186,124,0.15); color: var(--green); }
+  .log-user  { color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log-time  { color: var(--muted); flex-shrink: 0; }
+
+  .log-empty {
+    text-align: center;
+    color: var(--muted);
+    padding: 20px 0;
+    font-size: 12px;
+  }
+
+  /* Clear button */
+  .btn-ghost {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: color 0.2s, border-color 0.2s;
+  }
+  .btn-ghost:hover { color: var(--text); border-color: var(--text); }
+
+  /* Break banner */
+  .break-banner {
+    display: none;
+    background: rgba(255,122,0,0.1);
+    border: 1px solid rgba(255,122,0,0.3);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--orange);
+    margin-bottom: var(--gap);
+  }
+
+  /* No tab warning */
+  .no-tab-warn {
+    display: none;
+    background: rgba(244,33,46,0.08);
+    border: 1px solid rgba(244,33,46,0.25);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--red);
+    margin-bottom: var(--gap);
+  }
+
+  .save-btn {
+    width: 100%;
+    background: var(--blue);
+    border: none;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 9px;
+    border-radius: 20px;
+    cursor: pointer;
+    margin-top: 4px;
+    transition: background 0.2s;
+  }
+  .save-btn:hover { background: var(--blue-dim); }
+
+  .footer {
+    text-align: center;
+    color: var(--muted);
+    font-size: 10px;
+    padding-top: var(--gap);
+    border-top: 1px solid var(--border);
+    margin-top: var(--gap);
+  }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<div class="header">
+  <div class="header-left">
+    <svg class="logo" viewBox="0 0 24 24">
+      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-4.714-6.231-5.401 6.231H2.747l7.73-8.835L1.254 2.25H8.08l4.253 5.622 5.911-5.622zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
+    </svg>
+    <div class="title">Automation</div>
+  </div>
+  <div class="status-dot" id="statusDot"></div>
+</div>
+
+<!-- No tab warning -->
+<div class="no-tab-warn" id="noTabWarn">
+  Open X.com in a tab first
+</div>
+
+<!-- Break banner -->
+<div class="break-banner" id="breakBanner">
+  On break — resuming in <span id="breakTimer">—</span>
+</div>
+
+<!-- Main toggle -->
+<div class="toggle-row">
+  <div>
+    <div class="toggle-label">Automation</div>
+    <div class="toggle-sub" id="toggleSub">Stopped</div>
+  </div>
+  <label class="toggle">
+    <input type="checkbox" id="mainToggle">
+    <div class="toggle-track"></div>
+    <div class="toggle-thumb"></div>
+  </label>
+</div>
+
+<!-- Stats -->
+<div class="stats">
+  <div class="stat">
+    <div class="stat-val" id="statToday">0</div>
+    <div class="stat-lbl">Today</div>
+  </div>
+  <div class="stat">
+    <div class="stat-val" id="statHour">0</div>
+    <div class="stat-lbl">This hour</div>
+  </div>
+  <div class="stat">
+    <div class="stat-val" id="statLimit">—</div>
+    <div class="stat-lbl">Daily cap</div>
+  </div>
+</div>
+
+<!-- Settings -->
+<div class="card">
+  <div class="card-title">Actions</div>
+
+  <div class="row">
+    <span class="row-label">Like tweets</span>
+    <label class="mini-toggle">
+      <input type="checkbox" id="doLike">
+      <div class="toggle-track"></div>
+      <div class="toggle-thumb"></div>
+    </label>
+  </div>
+
+  <div class="row">
+    <span class="row-label">Repost (RT)</span>
+    <label class="mini-toggle">
+      <input type="checkbox" id="doRetweet">
+      <div class="toggle-track"></div>
+      <div class="toggle-thumb"></div>
+    </label>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title">Rate limits</div>
+
+  <div class="slider-row">
+    <div class="slider-header">
+      <span class="slider-name">Min actions / hour</span>
+      <span class="slider-val" id="valHourlyMin">15</span>
+    </div>
+    <input type="range" id="hourlyMin" min="5" max="60" value="15">
+  </div>
+
+  <div class="slider-row">
+    <div class="slider-header">
+      <span class="slider-name">Max actions / hour</span>
+      <span class="slider-val" id="valHourlyMax">40</span>
+    </div>
+    <input type="range" id="hourlyMax" min="5" max="80" value="40">
+  </div>
+
+  <div class="slider-row">
+    <div class="slider-header">
+      <span class="slider-name">Min likes threshold</span>
+      <span class="slider-val" id="valMinLikes">3</span>
+    </div>
+    <input type="range" id="minLikes" min="0" max="500" value="3">
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title">Targeting</div>
+
+  <div class="input-row">
+    <label class="input-label">Keyword whitelist (comma-separated)</label>
+    <input type="text" id="keywords" placeholder="javascript, webdev, ai">
+  </div>
+
+  <div class="input-row">
+    <label class="input-label">Keyword blacklist (comma-separated)</label>
+    <input type="text" id="blacklistKeywords" placeholder="giveaway, promo, follow">
+  </div>
+</div>
+
+<button class="save-btn" id="saveBtn">Save settings</button>
+
+<!-- Log -->
+<div class="card" style="margin-top: var(--gap)">
+  <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
+    <span>Recent activity</span>
+    <button class="btn-ghost" id="clearLogBtn">Clear</button>
+  </div>
+  <div class="log-list" id="logList">
+    <div class="log-empty" id="logEmpty">No actions yet</div>
+  </div>
+</div>
+
+<div class="footer">
+  Blacklist: <span id="blCount">0</span> accounts
+  &nbsp;·&nbsp;
+  <span id="clearBl" style="cursor:pointer;text-decoration:underline">Reset</span>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>
