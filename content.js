@@ -1,12 +1,18 @@
 // content.js — DOM interaction engine (runs after utils.js)
 
-const processed = new Set(); // tweet IDs fully handled this session
-let queue       = [];        // { el: HTMLElement, id: string }
+const processed = new Set();
+let queue       = [];
 let running     = false;
 let loopActive  = false;
 let observer    = null;
 
-// ─── Queue management ──────────────────────────────────────────────────────────
+// Tab visibility — real users don't interact when tab is hidden
+let tabVisible = !document.hidden;
+document.addEventListener('visibilitychange', () => {
+  tabVisible = !document.hidden;
+});
+
+// ─── Queue management ─────────────────────────────────────────────────────────
 
 function enqueue(article) {
   const id = extractTweetId(article);
@@ -21,9 +27,7 @@ function setupObserver() {
     for (const m of mutations) {
       for (const node of m.addedNodes) {
         if (node.nodeType !== 1) continue;
-        if (node.matches && node.matches('article[data-testid="tweet"]')) {
-          enqueue(node);
-        }
+        if (node.matches && node.matches('article[data-testid="tweet"]')) enqueue(node);
         if (node.querySelectorAll) {
           node.querySelectorAll('article[data-testid="tweet"]').forEach(enqueue);
         }
@@ -37,15 +41,18 @@ function scanExisting() {
   document.querySelectorAll('article[data-testid="tweet"]').forEach(enqueue);
 }
 
-// ─── Filter logic ──────────────────────────────────────────────────────────────
+// ─── Filter logic ─────────────────────────────────────────────────────────────
 
 function shouldProcess(article, settings, blacklist) {
   if (!document.contains(article)) return false;
 
-  // Check at least one action is possible
+  // At least one action possible
   const canLike = settings.doLike    && !isAlreadyLiked(article);
   const canRT   = settings.doRetweet && !isAlreadyRetweeted(article);
   if (!canLike && !canRT) return false;
+
+  // Tweet age filter — only interact with tweets within selected time window
+  if (!isTweetWithinWindow(article, settings.tweetAgeWindow || 0)) return false;
 
   // Metric thresholds
   if (parseLikeCount(article) < (settings.minLikes || 0)) return false;
@@ -55,14 +62,14 @@ function shouldProcess(article, settings, blacklist) {
   const userId = extractUserId(article);
   if (userId && blacklist && blacklist.includes(userId)) return false;
 
-  // Keyword whitelist — if set, tweet must contain at least one
+  // Keyword whitelist
   const kws = settings.keywords || [];
   if (kws.length > 0) {
     const text = getTweetText(article);
     if (!kws.some(kw => kw && text.includes(kw.toLowerCase()))) return false;
   }
 
-  // Keyword blacklist — skip if tweet contains any
+  // Keyword blacklist
   const bkws = settings.blacklistKeywords || [];
   if (bkws.length > 0) {
     const text = getTweetText(article);
@@ -72,7 +79,7 @@ function shouldProcess(article, settings, blacklist) {
   return true;
 }
 
-// ─── Action executors ──────────────────────────────────────────────────────────
+// ─── Action executors ─────────────────────────────────────────────────────────
 
 async function executeLike(article) {
   const btn = article.querySelector('[data-testid="like"]');
@@ -84,7 +91,7 @@ async function executeLike(article) {
   const ok = await simulateClick(btn);
   if (!ok) return false;
 
-  // Verify DOM update within 2.5s
+  // Verify DOM state within 2.5s
   const deadline = Date.now() + 2500;
   while (Date.now() < deadline) {
     if (article.querySelector('[data-testid="unlike"]')) return true;
@@ -102,7 +109,7 @@ async function executeRetweet(article) {
 
   await simulateClick(btn);
 
-  // Wait for repost dropdown
+  // Wait for repost dropdown to appear
   const dropDeadline = Date.now() + 3500;
   let confirmBtn = null;
   while (Date.now() < dropDeadline) {
@@ -124,12 +131,23 @@ async function executeRetweet(article) {
   return false;
 }
 
-// ─── Random idle scroll (makes session look natural) ──────────────────────────
+// Simulates reading the tweet after interacting — pause + slight scroll movement
+async function postActionReadingPause(article) {
+  // 1–3s pause as if reading the tweet that was just liked
+  await sleep(clampedGaussian(2000, 600, 1000, 3500));
+  // Occasionally scroll slightly (reading comments)
+  if (Math.random() < 0.4) {
+    const scrollAmt = randomInt(30, 120);
+    window.scrollTo(0, window.scrollY + scrollAmt);
+    await sleep(randomInt(300, 800));
+  }
+}
 
+// Random idle scroll while waiting for queue
 async function idleScroll() {
-  if (Math.random() > 0.3) return;
-  const direction = Math.random() < 0.5 ? 1 : -1;
-  const amount    = randomInt(80, 400) * direction;
+  if (Math.random() > 0.4) return;
+  const direction = Math.random() < 0.6 ? 1 : -1;
+  const amount    = randomInt(80, 450) * direction;
   const steps     = randomInt(6, 14);
   const startY    = window.scrollY;
 
@@ -140,16 +158,26 @@ async function idleScroll() {
     await new Promise(r => requestAnimationFrame(r));
     await sleep(randomInt(15, 35));
   }
+  // Pause as if reading
+  await sleep(randomInt(500, 2000));
 }
 
-// ─── Main processing loop ──────────────────────────────────────────────────────
+// ─── Main processing loop ─────────────────────────────────────────────────────
 
 async function runLoop() {
   loopActive = true;
 
   while (true) {
+
+    // Paused or stopped
     if (!running) {
       await sleep(2000);
+      continue;
+    }
+
+    // Tab hidden — real users don't click on background tabs
+    if (!tabVisible) {
+      await sleep(5000);
       continue;
     }
 
@@ -159,15 +187,24 @@ async function runLoop() {
       continue;
     }
 
-    // Occasional idle scroll while waiting for queue
-    if (queue.length === 0) {
-      await idleScroll();
-      await sleep(3000);
-      scanExisting(); // re-scan for new tweets loaded on scroll
+    // X rate limit detected — force 30-min break immediately
+    if (detectXRateLimit()) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'FORCE_BREAK', duration: 1800000 });
+      } catch (e) { /* silent */ }
+      await sleep(1800000);
       continue;
     }
 
-    // Ask background permission
+    // Queue empty — idle scroll and re-scan
+    if (queue.length === 0) {
+      await idleScroll();
+      await sleep(3000);
+      scanExisting();
+      continue;
+    }
+
+    // Ask background permission (rate limiting enforced there)
     let permResp = null;
     try {
       permResp = await chrome.runtime.sendMessage({ type: 'REQUEST_ACTION' });
@@ -178,13 +215,15 @@ async function runLoop() {
 
     if (!permResp || !permResp.allowed) {
       const wait = permResp?.waitMs
-        ? Math.min(permResp.waitMs + randomInt(0, 5000), 120000)
+        ? Math.min(permResp.waitMs + randomInt(2000, 8000), 120000)
         : 15000;
+      // While waiting, do idle scrolling so the page doesn't sit frozen
+      await idleScroll();
       await sleep(wait);
       continue;
     }
 
-    // Get current settings + blacklist from background state
+    // Get current settings and state
     let stateResp = null;
     try {
       stateResp = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
@@ -195,12 +234,13 @@ async function runLoop() {
     if (!stateResp) { await sleep(5000); continue; }
 
     const { settings, state } = stateResp;
+
     if (!settings.enabled) {
       running = false;
       continue;
     }
 
-    // Find next eligible tweet in queue
+    // Find next eligible tweet
     let target = null;
     while (queue.length > 0) {
       const candidate = queue.shift();
@@ -220,9 +260,16 @@ async function runLoop() {
 
     processed.add(target.id);
 
-    // Choose action — like has priority; RT only if like disabled
+    // Skip rate — 18% of the time, pass on an eligible tweet like a real user
+    // who scrolls past without interacting
+    if (Math.random() < 0.18) {
+      await sleep(clampedGaussian(1500, 500, 800, 3000));
+      continue;
+    }
+
+    // Choose action
     let action = null;
-    if (settings.doLike && !isAlreadyLiked(target.el))           action = 'like';
+    if (settings.doLike && !isAlreadyLiked(target.el))            action = 'like';
     else if (settings.doRetweet && !isAlreadyRetweeted(target.el)) action = 'retweet';
 
     if (!action) continue;
@@ -230,13 +277,17 @@ async function runLoop() {
     // Execute
     let success = false;
     try {
-      if (action === 'like')     success = await executeLike(target.el);
-      if (action === 'retweet')  success = await executeRetweet(target.el);
+      if (action === 'like')    success = await executeLike(target.el);
+      if (action === 'retweet') success = await executeRetweet(target.el);
     } catch (e) {
-      // silent — DOM may have changed
+      // silent — DOM may have shifted
     }
 
     if (success) {
+      // Post-action reading simulation
+      await postActionReadingPause(target.el);
+
+      // Report to background
       const userId = extractUserId(target.el);
       try {
         await chrome.runtime.sendMessage({
@@ -248,7 +299,7 @@ async function runLoop() {
       } catch (e) { /* service worker restart — not fatal */ }
     }
 
-    // Inter-action delay: gaussian 2–12s (actual minimum enforced at 45–90s by background)
+    // Inter-action jitter (actual minimum enforced server-side at 45–90s)
     await sleep(clampedGaussian(5000, 2500, 2000, 12000));
   }
 }
@@ -268,20 +319,18 @@ function stop() {
   queue = [];
 }
 
-// Listen for START/STOP from background
 chrome.runtime.onMessage.addListener(msg => {
   if (msg.type === 'START') start();
   if (msg.type === 'STOP')  stop();
 });
 
-// Auto-start if was already running when page loaded
+// Auto-start if was running when page loaded
 (async () => {
   try {
     const resp = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
     if (resp && resp.state && resp.state.running && resp.settings && resp.settings.enabled) {
       start();
     } else {
-      // Still start loop in background — it will wait until running=true
       if (!loopActive) runLoop();
     }
   } catch (e) {

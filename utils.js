@@ -1,5 +1,7 @@
 // utils.js — content script utility library (injected before content.js)
 
+// ─── RNG ─────────────────────────────────────────────────────────────────────
+
 function gaussianRandom(mean, stdDev) {
   let u, v;
   do { u = Math.random(); } while (u === 0);
@@ -30,7 +32,8 @@ function isNightTime() {
   return h >= 0 && h < 7;
 }
 
-// Cubic bezier interpolation
+// ─── Bezier mouse paths ───────────────────────────────────────────────────────
+
 function bezierPoint(t, p0, p1, p2, p3) {
   const mt = 1 - t;
   return mt * mt * mt * p0
@@ -39,9 +42,15 @@ function bezierPoint(t, p0, p1, p2, p3) {
     + t  * t  * t * p3;
 }
 
-// Generate bezier mouse path with hand-tremor jitter
+// Persistent cursor position — carries over between actions so mouse doesn't
+// teleport to a random location before every click
+// var so they live on the content script global (accessible across injections)
+var _curX = null;
+var _curY = null;
+
 function generateMousePath(sx, sy, ex, ey) {
   const steps = randomInt(12, 22);
+  // Slightly randomized control points give natural arc shape
   const cp1x = sx + (ex - sx) * 0.3 + randomInt(-70, 70);
   const cp1y = sy + (ey - sy) * 0.3 + randomInt(-70, 70);
   const cp2x = sx + (ex - sx) * 0.7 + randomInt(-70, 70);
@@ -49,7 +58,7 @@ function generateMousePath(sx, sy, ex, ey) {
 
   const path = [];
   for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
+    const t  = i / steps;
     const jx = (i > 0 && i < steps) ? gaussianRandom(0, 1.2) : 0;
     const jy = (i > 0 && i < steps) ? gaussianRandom(0, 1.2) : 0;
     path.push({
@@ -76,7 +85,7 @@ async function simulateMousePath(path) {
   }
 }
 
-// Full click simulation: bezier path → hover → down → up → click
+// Full click simulation with persistent cursor position
 async function simulateClick(element) {
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return false;
@@ -84,19 +93,27 @@ async function simulateClick(element) {
   const tx = Math.round(rect.left + rect.width  * (0.25 + Math.random() * 0.5));
   const ty = Math.round(rect.top  + rect.height * (0.25 + Math.random() * 0.5));
 
-  // Start from a nearby random position
-  const sx = tx + randomInt(-180, 180);
-  const sy = ty + randomInt(-120, 120);
+  // Start from last known cursor position (persisted), not a random jump
+  const sx = (_curX !== null)
+    ? Math.round(_curX + randomInt(-40, 40))
+    : randomInt(100, window.innerWidth  - 100);
+  const sy = (_curY !== null)
+    ? Math.round(_curY + randomInt(-30, 30))
+    : randomInt(100, window.innerHeight - 100);
 
   const path = generateMousePath(sx, sy, tx, ty);
   await simulateMousePath(path);
 
-  // Hover enter
+  // Update persistent cursor
+  _curX = tx;
+  _curY = ty;
+
+  // Hover enter events
   for (const type of ['pointerover', 'mouseover', 'pointerenter', 'mouseenter']) {
-    const isPointer = type.startsWith('pointer');
-    const bubbles  = !type.includes('enter');
-    element.dispatchEvent(new (isPointer ? PointerEvent : MouseEvent)(type, {
-      bubbles, cancelable: true,
+    const isPtr = type.startsWith('pointer');
+    const bubs  = !type.includes('enter');
+    element.dispatchEvent(new (isPtr ? PointerEvent : MouseEvent)(type, {
+      bubbles: bubs, cancelable: true,
       clientX: tx, clientY: ty,
       pointerType: 'mouse', isPrimary: true, pointerId: 1
     }));
@@ -136,9 +153,9 @@ async function simulateClick(element) {
   return true;
 }
 
-// Smooth scroll element into viewport with ease-in-out + optional overshoot
+// Smooth scroll with ease-in-out + optional overshoot correction
 async function scrollIntoView(element) {
-  const rect = element.getBoundingClientRect();
+  const rect  = element.getBoundingClientRect();
   const viewH = window.innerHeight;
 
   if (rect.top >= 80 && rect.bottom <= viewH - 80) return;
@@ -156,14 +173,14 @@ async function scrollIntoView(element) {
     await sleep(randomInt(10, 28));
   }
 
-  // Occasional overshoot correction
   if (Math.random() < 0.35) {
     await sleep(randomInt(80, 180));
     window.scrollTo(0, window.scrollY + randomInt(-20, 20));
   }
 }
 
-// DOM helpers
+// ─── Tweet DOM helpers ────────────────────────────────────────────────────────
+
 function extractTweetId(article) {
   const a = article.querySelector('a[href*="/status/"]');
   if (!a) return null;
@@ -205,4 +222,46 @@ function isAlreadyLiked(article) {
 
 function isAlreadyRetweeted(article) {
   return !!article.querySelector('[data-testid="unretweet"]');
+}
+
+// ─── Tweet age filtering ──────────────────────────────────────────────────────
+
+// Extracts tweet post timestamp from X's <time datetime="..."> element
+function extractTweetTimestamp(article) {
+  const timeEl = article.querySelector('time[datetime]');
+  if (!timeEl) return null;
+  const ts = Date.parse(timeEl.getAttribute('datetime'));
+  return isNaN(ts) ? null : ts;
+}
+
+// Returns true if tweet is within the given hour window (0 = no filter)
+function isTweetWithinWindow(article, windowHours) {
+  if (!windowHours || windowHours <= 0) return true;
+  const ts = extractTweetTimestamp(article);
+  if (ts === null) return true; // timestamp unreadable — allow rather than wrongly block
+  return (Date.now() - ts) <= windowHours * 3600000;
+}
+
+// ─── X rate limit detection ───────────────────────────────────────────────────
+
+// Scans DOM for X's rate limit / error toasts so we can pause immediately
+const _RATE_LIMIT_KEYWORDS = [
+  'rate limit', 'like limit', 'repost limit',
+  'too many requests', 'slow down',
+  'try again later', 'try again in a few'
+];
+
+function detectXRateLimit() {
+  const selectors = [
+    '[data-testid="toast"]',
+    '[role="alert"]',
+    '[data-testid="notification"]'
+  ];
+  for (const sel of selectors) {
+    for (const el of document.querySelectorAll(sel)) {
+      const text = el.textContent.toLowerCase();
+      if (_RATE_LIMIT_KEYWORDS.some(k => text.includes(k))) return true;
+    }
+  }
+  return false;
 }

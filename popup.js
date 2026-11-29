@@ -3,8 +3,9 @@
 const $ = id => document.getElementById(id);
 
 let breakTimerInterval = null;
+let selectedTweetAge   = 0; // 0=all, 8, 12, 24
 
-// ─── Load state and populate UI ───────────────────────────────────────────────
+// ─── Load all state and populate UI ──────────────────────────────────────────
 
 async function loadAll() {
   const [stateData, settingsData, logData] = await Promise.all([
@@ -13,24 +14,23 @@ async function loadAll() {
     storageGet('local', 'log')
   ]);
 
-  const state    = stateData    || {};
+  const state = stateData || {};
   const settings = Object.assign({
     enabled: false, doLike: true, doRetweet: false,
-    minLikes: 3, minRTs: 0, keywords: [], blacklistKeywords: [],
+    minLikes: 3, minRTs: 0, tweetAgeWindow: 0,
+    keywords: [], blacklistKeywords: [],
     hourlyMin: 15, hourlyMax: 40
   }, settingsData || {});
   const log = logData || [];
 
-  // Check if X.com tab is open
+  // No X.com tab open
   const xTabs = await getXTabs();
-  if (xTabs.length === 0) {
-    $('noTabWarn').style.display = 'block';
-  }
+  $('noTabWarn').style.display = xTabs.length === 0 ? 'block' : 'none';
 
   // Main toggle
-  $('mainToggle').checked = settings.enabled && state.running;
+  $('mainToggle').checked = !!(settings.enabled && state.running);
 
-  // Status dot + sub-label
+  // Status UI
   updateStatusUI(state, settings);
 
   // Stats
@@ -38,16 +38,31 @@ async function loadAll() {
   $('statHour').textContent  = state.hourlyActions || 0;
   $('statLimit').textContent = state.dailyLimit    || '—';
 
+  // Warm-up badge: show if automation is less than 3 days old
+  if (state.firstRunTime) {
+    const ageDays = (Date.now() - state.firstRunTime) / 86400000;
+    if (ageDays < 3) {
+      const badge = $('warmupBadge');
+      badge.style.display = 'inline-block';
+      badge.title = `Day ${Math.floor(ageDays) + 1}/3 warm-up — limits reduced to ${
+        ageDays < 1 ? '40%' : ageDays < 2 ? '65%' : '85%'
+      } of normal`;
+    }
+  }
+
+  // Tweet age filter
+  initTweetAgeFilter(settings.tweetAgeWindow || 0);
+
   // Action toggles
   $('doLike').checked    = settings.doLike;
   $('doRetweet').checked = settings.doRetweet;
 
-  // Sliders
-  setSlider('hourlyMin',  'valHourlyMin',  settings.hourlyMin);
-  setSlider('hourlyMax',  'valHourlyMax',  settings.hourlyMax);
-  setSlider('minLikes',   'valMinLikes',   settings.minLikes);
+  // Rate sliders
+  setSlider('hourlyMin', 'valHourlyMin', settings.hourlyMin);
+  setSlider('hourlyMax', 'valHourlyMax', settings.hourlyMax);
+  setSlider('minLikes',  'valMinLikes',  settings.minLikes);
 
-  // Text inputs
+  // Keyword inputs
   $('keywords').value          = (settings.keywords          || []).join(', ');
   $('blacklistKeywords').value = (settings.blacklistKeywords || []).join(', ');
 
@@ -59,9 +74,10 @@ async function loadAll() {
     showBreakBanner(state.breakUntil);
   }
 
-  // Log
   renderLog(log);
 }
+
+// ─── Status UI ────────────────────────────────────────────────────────────────
 
 function updateStatusUI(state, settings) {
   const dot = $('statusDot');
@@ -80,6 +96,25 @@ function updateStatusUI(state, settings) {
   }
 }
 
+// ─── Tweet age filter — segmented control ─────────────────────────────────────
+
+function initTweetAgeFilter(currentVal) {
+  selectedTweetAge = typeof currentVal === 'number' ? currentVal : 0;
+
+  document.querySelectorAll('.seg-btn').forEach(btn => {
+    const val = parseInt(btn.dataset.val, 10);
+    btn.classList.toggle('active', val === selectedTweetAge);
+
+    btn.addEventListener('click', () => {
+      selectedTweetAge = val;
+      document.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
 function setSlider(sliderId, valId, value) {
   const el = $(sliderId);
   el.value = value;
@@ -96,6 +131,7 @@ function showBreakBanner(breakUntil) {
     if (remaining === 0) {
       banner.style.display = 'none';
       clearInterval(breakTimerInterval);
+      breakTimerInterval = null;
       return;
     }
     const m = Math.floor(remaining / 60000);
@@ -104,6 +140,7 @@ function showBreakBanner(breakUntil) {
   }
 
   tick();
+  if (breakTimerInterval) clearInterval(breakTimerInterval);
   breakTimerInterval = setInterval(tick, 1000);
 }
 
@@ -112,37 +149,38 @@ function showBreakBanner(breakUntil) {
 function renderLog(log) {
   const list = $('logList');
   if (!log || log.length === 0) {
-    list.innerHTML = '<div class="log-empty" id="logEmpty">No actions yet</div>';
+    list.innerHTML = '<div class="log-empty">No actions yet</div>';
     return;
   }
 
-  const rows = log.slice(0, 20).map(entry => {
-    const badgeClass = entry.action === 'like' ? 'like' : 'retweet';
-    const badgeText  = entry.action === 'like' ? '♥ Like' : '↺ RT';
-    const user       = entry.userId ? `@${entry.userId}` : `#${(entry.tweetId || '').slice(-6)}`;
-    const time       = formatTime(entry.time);
+  list.innerHTML = log.slice(0, 20).map(entry => {
+    const cls  = entry.action === 'like' ? 'like' : 'retweet';
+    const lbl  = entry.action === 'like' ? '♥ Like' : '↺ RT';
+    const user = entry.userId ? `@${entry.userId}` : `#${(entry.tweetId || '').slice(-6)}`;
     return `
       <div class="log-entry">
-        <span class="log-badge ${badgeClass}">${badgeText}</span>
+        <span class="log-badge ${cls}">${lbl}</span>
         <span class="log-user">${escHtml(user)}</span>
-        <span class="log-time">${time}</span>
+        <span class="log-time">${formatTime(entry.time)}</span>
       </div>`;
   }).join('');
-
-  list.innerHTML = rows;
 }
 
 function formatTime(ts) {
   if (!ts) return '—';
-  const diff = Date.now() - ts;
-  if (diff < 60000)     return `${Math.floor(diff / 1000)}s ago`;
-  if (diff < 3600000)   return `${Math.floor(diff / 60000)}m ago`;
-  if (diff < 86400000)  return `${Math.floor(diff / 3600000)}h ago`;
+  const d = Date.now() - ts;
+  if (d < 60000)   return `${Math.floor(d / 1000)}s ago`;
+  if (d < 3600000) return `${Math.floor(d / 60000)}m ago`;
+  if (d < 86400e3) return `${Math.floor(d / 3600000)}h ago`;
   return new Date(ts).toLocaleDateString();
 }
 
 function escHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function parseKeywords(raw) {
+  return raw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 }
 
 // ─── Save settings ────────────────────────────────────────────────────────────
@@ -152,15 +190,16 @@ async function saveSettings() {
   const hourlyMax = Math.max(parseInt($('hourlyMax').value, 10), hourlyMin + 1);
 
   const settings = {
-    enabled:          $('mainToggle').checked,
-    doLike:           $('doLike').checked,
-    doRetweet:        $('doRetweet').checked,
-    minLikes:         parseInt($('minLikes').value, 10),
-    minRTs:           0,
+    enabled:           $('mainToggle').checked,
+    doLike:            $('doLike').checked,
+    doRetweet:         $('doRetweet').checked,
+    minLikes:          parseInt($('minLikes').value, 10),
+    minRTs:            0,
+    tweetAgeWindow:    selectedTweetAge,
     hourlyMin,
     hourlyMax,
-    keywords:         parseKeywords($('keywords').value),
-    blacklistKeywords:parseKeywords($('blacklistKeywords').value)
+    keywords:          parseKeywords($('keywords').value),
+    blacklistKeywords: parseKeywords($('blacklistKeywords').value)
   };
 
   await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings });
@@ -170,45 +209,39 @@ async function saveSettings() {
   setTimeout(() => { btn.textContent = 'Save settings'; }, 1500);
 }
 
-function parseKeywords(raw) {
-  return raw.split(',')
-    .map(s => s.trim().toLowerCase())
-    .filter(s => s.length > 0);
-}
-
 // ─── Main toggle ──────────────────────────────────────────────────────────────
 
 async function onMainToggle(enabled) {
-  // Also save enabled state to settings
   const settingsData = await storageGet('sync', 'settings');
   const settings = Object.assign({
     enabled: false, doLike: true, doRetweet: false,
-    minLikes: 3, minRTs: 0, keywords: [], blacklistKeywords: [],
+    minLikes: 3, minRTs: 0, tweetAgeWindow: 0,
+    keywords: [], blacklistKeywords: [],
     hourlyMin: 15, hourlyMax: 40
   }, settingsData || {}, { enabled });
 
   await Promise.all([
     chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings }),
-    chrome.runtime.sendMessage({ type: 'SET_RUNNING', running: enabled })
+    chrome.runtime.sendMessage({ type: 'SET_RUNNING',   running: enabled })
   ]);
 
-  const sub = $('toggleSub');
   const dot = $('statusDot');
+  const sub = $('toggleSub');
   if (enabled) {
-    dot.className = 'status-dot running';
+    dot.className   = 'status-dot running';
     sub.textContent = 'Running';
   } else {
-    dot.className = 'status-dot';
+    dot.className   = 'status-dot';
     sub.textContent = 'Stopped';
   }
 }
 
-// ─── Storage helpers ──────────────────────────────────────────────────────────
+// ─── Storage ──────────────────────────────────────────────────────────────────
 
 function storageGet(area, key) {
-  return new Promise(resolve => {
-    chrome.storage[area].get(key, d => resolve(d[key] || null));
-  });
+  return new Promise(resolve =>
+    chrome.storage[area].get(key, d => resolve(d[key] || null))
+  );
 }
 
 function getXTabs() {
@@ -235,16 +268,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('blCount').textContent = '0';
   });
 
-  // Live-sync stats while popup is open
+  // Live stats refresh while popup is open
   setInterval(async () => {
     const state = await storageGet('local', 'state');
     if (!state) return;
+
     $('statToday').textContent = state.dailyActions  || 0;
     $('statHour').textContent  = state.hourlyActions || 0;
     $('blCount').textContent   = (state.blacklist || []).length;
 
     if (state.onBreak && state.breakUntil && Date.now() < state.breakUntil && !breakTimerInterval) {
       showBreakBanner(state.breakUntil);
+    } else if (!state.onBreak && $('breakBanner').style.display !== 'none') {
+      $('breakBanner').style.display = 'none';
+      if (breakTimerInterval) { clearInterval(breakTimerInterval); breakTimerInterval = null; }
     }
   }, 3000);
 });
